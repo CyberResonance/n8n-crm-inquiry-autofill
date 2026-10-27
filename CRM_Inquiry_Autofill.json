@@ -1,0 +1,742 @@
+{
+  "name": "CRM Inquiry Autofill",
+  "nodes": [
+    {
+      "parameters": {},
+      "name": "Manual Test",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        -900,
+        -120
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { body: { source: 'website form', name: 'Anna Nowak', email: 'anna@example.com',\n  message: 'Hi, we run a small e-commerce shop (Example Store). Our order emails and invoices are copied by hand into Google Sheets every day. Could you automate this with n8n? Budget around $1,500, ideally within 3 weeks. Phone +48 600 000 000.' } } }];"
+      },
+      "name": "Sample Inquiry",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -680,
+        -120
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "crm-inquiry",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "name": "Webhook (POST /crm-inquiry)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -900,
+        80
+      ],
+      "webhookId": "crm-inquiry"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Edit SERVICES to match what you sell. Form fields (name/email/...) win over AI guesses.\nconst SERVICES = ['n8n automation', 'custom software', 'security audit / pentest', 'consulting', 'other'];\nconst b = $input.first().json.body || $input.first().json || {};\nconst message = String(b.message || b.text || '').slice(0, 6000);\nconst prompt = `Extract a sales lead from this business inquiry. Return JSON only with these keys:\n{\"name\": string|null, \"company\": string|null, \"email\": string|null, \"phone\": string|null, \"country\": string|null,\n \"service\": one of ${JSON.stringify(SERVICES)}, \"budget\": string|null (as written, e.g. \"$2,000\"), \"timeline\": string|null,\n \"urgency\": \"low\"|\"medium\"|\"high\", \"summary\": \"1-2 sentences\", \"lead_score\": 0-100 (fit + budget + urgency + clarity), \"next_step\": \"one concrete action\"}\nUse null when the text does not say it. Never invent contact details.\n\nInquiry (source: ${b.source || 'webhook'}):\nName field: ${b.name || '-'} | Email field: ${b.email || '-'} | Company field: ${b.company || '-'}\n${message}`;\nreturn [{ json: { form: { name: b.name || null, email: b.email || null, company: b.company || null, phone: b.phone || null, source: b.source || 'webhook' }, message, services: SERVICES,\n  requestBody: { contents: [{ parts: [{ text: prompt }] }], generationConfig: { temperature: 0.1, responseMimeType: 'application/json' } } } }];"
+      },
+      "name": "Build Extraction Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -460,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googlePalmApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.requestBody) }}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "name": "Gemini Extractor",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -240,
+        0
+      ],
+      "credentials": {
+        "googlePalmApi": {
+          "id": "",
+          "name": "Gemini API"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "jsCode": "// Merge form + AI fields, validate, and shape the Data Table row.\nconst src = $('Build Extraction Prompt').first().json;\nlet ai = {};\ntry { ai = JSON.parse($input.first().json.candidates?.[0]?.content?.parts?.[0]?.text || '{}'); } catch (e) { ai = {}; }\nconst pick = (k) => (src.form[k] || ai[k] || null);\nconst email = String(pick('email') || '').trim().toLowerCase();\nconst validEmail = /^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$/.test(email);\nconst score = Math.max(0, Math.min(100, Math.round(Number(ai.lead_score) || 0)));\nconst row = {\n  name: pick('name'), company: pick('company'), email: validEmail ? email : null, phone: pick('phone'), country: ai.country || null,\n  service: src.services.includes(ai.service) ? ai.service : 'other', budget: ai.budget || null, timeline: ai.timeline || null,\n  urgency: ['low', 'medium', 'high'].includes(ai.urgency) ? ai.urgency : 'medium', lead_score: score,\n  summary: String(ai.summary || src.message.slice(0, 200)), next_step: ai.next_step || 'Reply and qualify', source: src.form.source,\n  status: 'new', raw_message: src.message.slice(0, 2000), last_contact: new Date().toISOString(),\n};\nreturn [{ json: { row, validEmail, lookupEmail: validEmail ? email : '__no_email__' } }];"
+      },
+      "name": "Validate & Score",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -20,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "value": "YOUR_DATA_TABLE_ID",
+          "mode": "id"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "email",
+              "condition": "eq",
+              "keyValue": "={{ $('Validate & Score').first().json.lookupEmail }}"
+            }
+          ]
+        },
+        "returnAll": false,
+        "limit": 1
+      },
+      "name": "Find Existing Lead",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        200,
+        0
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ !!$json.id }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Already Known?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        420,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "row",
+        "operation": "update",
+        "dataTableId": {
+          "__rl": true,
+          "value": "YOUR_DATA_TABLE_ID",
+          "mode": "id"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "email",
+              "condition": "eq",
+              "keyValue": "={{ $('Validate & Score').first().json.lookupEmail }}"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "name": "={{ $('Validate & Score').first().json.row.name }}",
+            "company": "={{ $('Validate & Score').first().json.row.company }}",
+            "email": "={{ $('Validate & Score').first().json.row.email }}",
+            "phone": "={{ $('Validate & Score').first().json.row.phone }}",
+            "country": "={{ $('Validate & Score').first().json.row.country }}",
+            "service": "={{ $('Validate & Score').first().json.row.service }}",
+            "budget": "={{ $('Validate & Score').first().json.row.budget }}",
+            "timeline": "={{ $('Validate & Score').first().json.row.timeline }}",
+            "urgency": "={{ $('Validate & Score').first().json.row.urgency }}",
+            "lead_score": "={{ $('Validate & Score').first().json.row.lead_score }}",
+            "summary": "={{ $('Validate & Score').first().json.row.summary }}",
+            "next_step": "={{ $('Validate & Score').first().json.row.next_step }}",
+            "source": "={{ $('Validate & Score').first().json.row.source }}",
+            "status": "={{ $('Validate & Score').first().json.row.status }}",
+            "raw_message": "={{ $('Validate & Score').first().json.row.raw_message }}",
+            "last_contact": "={{ $('Validate & Score').first().json.row.last_contact }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "name",
+              "displayName": "name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "company",
+              "displayName": "company",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "email",
+              "displayName": "email",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "phone",
+              "displayName": "phone",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "country",
+              "displayName": "country",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "service",
+              "displayName": "service",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "budget",
+              "displayName": "budget",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "timeline",
+              "displayName": "timeline",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "urgency",
+              "displayName": "urgency",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "lead_score",
+              "displayName": "lead_score",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "summary",
+              "displayName": "summary",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "next_step",
+              "displayName": "next_step",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "source",
+              "displayName": "source",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "raw_message",
+              "displayName": "raw_message",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "last_contact",
+              "displayName": "last_contact",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Update Lead",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        640,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "row",
+        "operation": "insert",
+        "dataTableId": {
+          "__rl": true,
+          "value": "YOUR_DATA_TABLE_ID",
+          "mode": "id"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "name": "={{ $('Validate & Score').first().json.row.name }}",
+            "company": "={{ $('Validate & Score').first().json.row.company }}",
+            "email": "={{ $('Validate & Score').first().json.row.email }}",
+            "phone": "={{ $('Validate & Score').first().json.row.phone }}",
+            "country": "={{ $('Validate & Score').first().json.row.country }}",
+            "service": "={{ $('Validate & Score').first().json.row.service }}",
+            "budget": "={{ $('Validate & Score').first().json.row.budget }}",
+            "timeline": "={{ $('Validate & Score').first().json.row.timeline }}",
+            "urgency": "={{ $('Validate & Score').first().json.row.urgency }}",
+            "lead_score": "={{ $('Validate & Score').first().json.row.lead_score }}",
+            "summary": "={{ $('Validate & Score').first().json.row.summary }}",
+            "next_step": "={{ $('Validate & Score').first().json.row.next_step }}",
+            "source": "={{ $('Validate & Score').first().json.row.source }}",
+            "status": "={{ $('Validate & Score').first().json.row.status }}",
+            "raw_message": "={{ $('Validate & Score').first().json.row.raw_message }}",
+            "last_contact": "={{ $('Validate & Score').first().json.row.last_contact }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "name",
+              "displayName": "name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "company",
+              "displayName": "company",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "email",
+              "displayName": "email",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "phone",
+              "displayName": "phone",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "country",
+              "displayName": "country",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "service",
+              "displayName": "service",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "budget",
+              "displayName": "budget",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "timeline",
+              "displayName": "timeline",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "urgency",
+              "displayName": "urgency",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "lead_score",
+              "displayName": "lead_score",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "summary",
+              "displayName": "summary",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "next_step",
+              "displayName": "next_step",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "source",
+              "displayName": "source",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "raw_message",
+              "displayName": "raw_message",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "last_contact",
+              "displayName": "last_contact",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Insert Lead",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        640,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const r = $('Validate & Score').first().json.row;\nconst existed = !!$('Find Existing Lead').first()?.json?.id;\nconst flame = r.lead_score >= 70 ? '🔥' : r.lead_score >= 40 ? '🟡' : '⚪';\nreturn [{ json: { existed, content: `${existed ? '🔁 Returning lead' : '🆕 New lead'} ${flame} **${r.lead_score}/100** — ${r.name || 'unknown'}${r.company ? ' (' + r.company + ')' : ''}\n**Service:** ${r.service} · **Budget:** ${r.budget || '?'} · **Timeline:** ${r.timeline || '?'} · **Urgency:** ${r.urgency}\n**Email:** ${r.email || 'missing'} · **Source:** ${r.source}\n${r.summary}\n**Next step:** ${r.next_step}` } }];"
+      },
+      "name": "Build Alert",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        860,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "message",
+        "guildId": {
+          "__rl": true,
+          "value": "YOUR_DISCORD_SERVER_ID",
+          "mode": "id"
+        },
+        "channelId": {
+          "__rl": true,
+          "value": "YOUR_DISCORD_CHANNEL_ID",
+          "mode": "id"
+        },
+        "options": {},
+        "content": "={{ $json.content }}"
+      },
+      "name": "Discord: Lead Alert",
+      "type": "n8n-nodes-base.discord",
+      "typeVersion": 2,
+      "position": [
+        1080,
+        -80
+      ],
+      "credentials": {
+        "discordOAuth2Api": {
+          "id": "",
+          "name": "Discord Bot"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, returning: $('Build Alert').first().json.existed, lead: $('Validate & Score').first().json.row }) }}",
+        "options": {}
+      },
+      "name": "Respond",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1080,
+        100
+      ]
+    }
+  ],
+  "connections": {
+    "Manual Test": {
+      "main": [
+        [
+          {
+            "node": "Sample Inquiry",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sample Inquiry": {
+      "main": [
+        [
+          {
+            "node": "Build Extraction Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook (POST /crm-inquiry)": {
+      "main": [
+        [
+          {
+            "node": "Build Extraction Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Extraction Prompt": {
+      "main": [
+        [
+          {
+            "node": "Gemini Extractor",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini Extractor": {
+      "main": [
+        [
+          {
+            "node": "Validate & Score",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate & Score": {
+      "main": [
+        [
+          {
+            "node": "Find Existing Lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find Existing Lead": {
+      "main": [
+        [
+          {
+            "node": "Already Known?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Already Known?": {
+      "main": [
+        [
+          {
+            "node": "Update Lead",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Insert Lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Lead": {
+      "main": [
+        [
+          {
+            "node": "Build Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert Lead": {
+      "main": [
+        [
+          {
+            "node": "Build Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Alert": {
+      "main": [
+        [
+          {
+            "node": "Discord: Lead Alert",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Respond",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
