@@ -55,7 +55,7 @@ Response: `{ "ok": true, "returning": false, "lead": { ...row... } }`.
 
 ## Status
 
-Verified on 2026-10-27 on a self-hosted n8n with real Gemini calls and a real Data Table: the sample inquiry produced a complete lead (score 90, budget, timeline, phone and country extracted); a second run updated the same row instead of creating a duplicate. Discord sending was disabled for the test; 7 local tests passing.
+Verified on 2026-10-27 on a self-hosted n8n with real Gemini calls and a real Data Table: the sample inquiry produced a complete lead (score 90, budget, timeline, phone and country extracted); a second run updated the same row instead of creating a duplicate. Discord sending was disabled for the test.
 
 ## License
 
