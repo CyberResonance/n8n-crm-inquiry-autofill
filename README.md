@@ -47,10 +47,6 @@ curl -X POST https://<your-n8n>/webhook/crm-inquiry \
 
 Response: `{ "ok": true, "returning": false, "lead": { ...row... } }`.
 
-## Development
-
-[`generate_workflow.py`](generate_workflow.py) builds the JSON; `python test_workflow.py` runs 7 tests (structure, no secrets, form-vs-AI priority, sanitising bad values, unparseable model output, new vs returning alert).
-
 ## Costs and limits
 
 - One Gemini 2.5 Flash call per inquiry (a fraction of a cent).
